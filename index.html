@@ -164,8 +164,26 @@
 <div class="wrap">
 	<header>
 		<h1>Emoji Compose</h1>
-		<p>Compose animals from emojis by shape and color. Place parts by eye over a reference overlay — drag to move, handle to rotate, scroll to scale.</p>
+		<p>Compose animals from emojis by shape and color — invent from a name, or reconstruct from an image.</p>
 	</header>
+
+	<details open style="margin-bottom: 1rem;">
+		<summary><strong>How to use (start here)</strong></summary>
+		<ol style="margin: 0.6rem 0 0; padding-left: 1.2rem; color: var(--muted); font-size: 0.95rem; line-height: 1.45;">
+			<li><strong>Once:</strong> open <em>Gemini API key</em>, paste a free key from
+				<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.
+				Skip this if you only try <em>Load demo</em>.</li>
+			<li><strong>Compose</strong> — type an animal name (e.g. <code>polar bear</code>) → click Compose.
+				Optional: attach a reference photo so the layout follows that pose.</li>
+			<li><strong>Trace from image</strong> — upload an existing emoji collage, then Trace to recover each layer.
+				Needs a key (except when the demo reference is selected).</li>
+			<li><strong>Load demo</strong> — no key. Loads the calibrated amphora-bird you can edit.</li>
+			<li><strong>Edit on the canvas</strong> — click a part, drag to move, green handle to rotate, scroll to scale.
+				Use the Spatial editor only if you want a ghost reference overlay or precise numbers.</li>
+			<li><strong>Save PNG</strong> — downloads a transparent image (no overlay, no gizmos).</li>
+		</ol>
+		<p class="hint" style="margin: 0.55rem 0 0;">Ignore Composition JSON unless you want to copy/paste a layout. Overlay buttons are optional helpers for hand-tuning.</p>
+	</details>
 
 	<section class="panel">
 		<label>

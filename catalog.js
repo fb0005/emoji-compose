@@ -17,6 +17,7 @@ var EMOJI_CATALOG = [
 
 	// Animal wholes (use sparingly — prefer parts)
 	{ e: "🐦", name: "bird", keywords: ["bird", "whole"] },
+	{ e: "🐧", name: "penguin", keywords: ["bird", "head", "beak", "black white"] },
 	{ e: "🦉", name: "owl", keywords: ["bird", "owl", "head", "eyes"] },
 	{ e: "🦅", name: "eagle", keywords: ["bird", "raptor", "beak"] },
 	{ e: "🦆", name: "duck", keywords: ["bird", "waterfowl"] },

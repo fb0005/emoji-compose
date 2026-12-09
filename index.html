@@ -178,9 +178,11 @@
 		</label>
 		<div class="row">
 			<button id="generate" type="button">Compose</button>
+			<button id="trace" class="secondary" type="button">Trace from image</button>
 			<button id="demo" class="secondary" type="button">Load demo</button>
 			<button id="save" class="secondary" type="button" disabled>Save PNG</button>
 		</div>
+		<p class="hint" style="margin:0;">Trace = vision lit la source et récupère x/y/rotation/échelle de chaque glyphe (pas d’invention).</p>
 		<details>
 			<summary>Gemini API key</summary>
 			<label style="margin-top: 0.75rem;">
@@ -428,6 +430,14 @@
 		}
 	});
 
+	function normalizeComposition(composition) {
+		if (!composition.background) composition.background = "transparent";
+		if (!composition.width) composition.width = 1024;
+		if (!composition.height) composition.height = 1024;
+		if (!Array.isArray(composition.elements)) composition.elements = [];
+		return composition;
+	}
+
 	document.getElementById("generate").addEventListener("click", async function () {
 		var name = (animalEl.value || "").trim(),
 				key = (apiKeyEl.value || "").trim(),
@@ -447,13 +457,50 @@
 		setStatus("Asking Gemini to cast the parts…");
 
 		try {
-			var composition = await callGemini(key, name, file || null);
-			if (!composition.background) composition.background = "transparent";
-			if (!composition.width) composition.width = 1024;
-			if (!composition.height) composition.height = 1024;
-			showComposition(composition);
+			showComposition(normalizeComposition(await callGemini(key, name, file || null)));
 		} catch (err) {
 			setStatus(err.message || "Generation failed.");
+		}
+	});
+
+	document.getElementById("trace").addEventListener("click", async function () {
+		var key = (apiKeyEl.value || "").trim(),
+				file = imageEl.files && imageEl.files[0],
+				source = file || "examples/reference.png";
+
+		if (!key) {
+			setStatus("Add a Gemini API key to trace coordinates from an image.");
+			return;
+		}
+
+		setStoredApiKey(key);
+		saveBtn.disabled = true;
+		setStatus(
+			file
+				? "Tracing emoji glyphs from your image…"
+				: "Tracing emoji glyphs from examples/reference.png…"
+		);
+
+		try {
+			var composition = normalizeComposition(
+				await traceCompositionFromImage(key, source)
+			);
+			composition.notes =
+				(composition.notes ? composition.notes + " · " : "") + "traced from source image";
+			showComposition(composition);
+			if (!file) {
+				loadImageUrl("examples/reference.png", function (img) {
+					if (img) editor.setOverlayImage(img);
+				});
+			} else {
+				var url = URL.createObjectURL(file);
+				loadImageUrl(url, function (img) {
+					URL.revokeObjectURL(url);
+					if (img) editor.setOverlayImage(img);
+				});
+			}
+		} catch (err) {
+			setStatus(err.message || "Trace failed.");
 		}
 	});
 

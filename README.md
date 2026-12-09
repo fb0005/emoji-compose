@@ -11,9 +11,10 @@ Unlike [emoji-mosaic](https://github.com/fb0005/emoji-mosaic) (which stamps emoj
 
 ## How it works
 
-1. A vision-capable LLM reads the name (+ optional image) and returns a JSON composition
-2. The **spatial editor** places parts by eye: drag, rotate handle, scroll-to-scale, over a semi-transparent reference overlay
-3. Export as a transparent PNG (overlay/gizmos excluded)
+1. **Compose** — LLM invents a layout from an animal name (+ optional guide image)
+2. **Trace from image** — vision grounding: the model *reads* an existing emoji collage and recovers `x / y / rotation / scale / z` for each glyph (no invention)
+3. **Spatial editor** — drag / rotate / scale over a reference overlay to correct leftovers
+4. Export as a transparent PNG (overlay/gizmos excluded)
 
 ## LLM note
 

@@ -18,37 +18,86 @@ function setStoredApiKey(key) {
 	} catch (e) {}
 }
 
-function buildComposePrompt(animalName) {
+function schemaHint(width, height) {
 	return [
-		"You are an emoji composition artist making dense, readable animal illusions.",
-		"CRITICAL STYLE RULES:",
-		"- Use 30–60 layered elements. Sparse stick-figure layouts are WRONG.",
-		"- Cast parts by SHAPE/COLOR: a vessel can be a torso, feathers a wing, circles eyes, etc.",
-		"- Prefer NOT using the literal whole-animal emoji as the body (heads/faces as local detail are ok).",
-		"- Wings, tails, manes, fur clumps MUST be FANS of many repeated emojis with graduated rotation — like an open bird wing.",
-		"- Overlap heavily. Elements should interpenetrate; leave almost no empty gaps between related parts.",
-		"- Build PERSPECTIVE: rear layers (lower z) fan behind the body; front layers (higher z) sit on top.",
-		"- One strong body emoji, then dense secondary material (8–15 feathers/leaves/etc per wing-like mass).",
-		"- Add character accents (hat, prop, leaf) sparingly.",
-		"- Transparent background only. No scenery, no ground plane, no sky.",
-		"- x,y are normalized centers 0–1. rotation in degrees. scale: body ~3–4, major parts ~1.2–1.8, accents ~0.6–1.0.",
-		"- ONLY use emojis from the catalog (copy the character exactly).",
-		"",
-		"Reference vibe: amphora as bird body + dense feather fans for wings/tail + penguin head + eye + top hat.",
-		"",
-		"Animal to compose: " + animalName,
-		"",
 		"Return ONLY valid JSON matching this schema:",
-		'{',
+		"{",
 		'  "subject": string,',
-		'  "width": 1024,',
-		'  "height": 1024,',
+		'  "width": ' + width + ",",
+		'  "height": ' + height + ",",
 		'  "background": "transparent",',
 		'  "notes": string,',
 		'  "elements": [',
 		'    { "emoji": string, "name": string, "role": string, "x": number, "y": number, "scale": number, "rotation": number, "z": number }',
 		"  ]",
 		"}",
+		"",
+		"Coordinate system:",
+		"- x,y are the CENTER of each emoji, normalized 0–1 (0,0 = top-left of the image frame).",
+		"- rotation is degrees clockwise from the emoji's natural upright orientation.",
+		"- scale: 1 ≈ 10% of the shorter canvas side; body often 3–4; wing feathers 1.2–1.6; accents 0.6–1.0.",
+		"- z: draw order, lower first (behind).",
+		"- ONLY use emojis from the catalog (copy the character exactly)."
+	].join("\n");
+}
+
+function buildComposePrompt(animalName, hasImage) {
+	var lines = [
+		"You are an emoji composition artist making dense, readable animal illusions.",
+		"CRITICAL STYLE RULES:",
+		"- Use 30–60 layered elements. Sparse stick-figure layouts are WRONG.",
+		"- Cast parts by SHAPE/COLOR: a vessel can be a torso, feathers a wing, circles eyes, etc.",
+		"- Prefer NOT using the literal whole-animal emoji as the body (heads/faces as local detail are ok).",
+		"- Wings, tails, manes, fur clumps MUST be FANS of many repeated emojis with graduated rotation.",
+		"- Overlap heavily. Build PERSPECTIVE with rear layers behind the body.",
+		"- Transparent background only.",
+		""
+	];
+
+	if (hasImage) {
+		lines.push(
+			"A reference IMAGE is attached. GROUND the composition to it:",
+			"- Match the subject's silhouette, pose, and part placement in the image.",
+			"- Read where the head / body / limbs sit in the frame; put emoji centers there.",
+			"- Estimate each part's rotation from the image (do not invent a generic radial fan).",
+			"- Set width/height to preserve the image aspect ratio (longest side 1024).",
+			""
+		);
+	} else {
+		lines.push(
+			"Reference vibe: amphora as bird body + dense feather fans + character head accents.",
+			""
+		);
+	}
+
+	lines.push(
+		"Animal to compose: " + animalName,
+		"",
+		schemaHint(1024, 1024),
+		"",
+		"Catalog:",
+		catalogTextForPrompt()
+	);
+	return lines.join("\n");
+}
+
+function buildTracePrompt() {
+	return [
+		"You are a vision grounding tool for emoji compositions.",
+		"The attached image is ALREADY an emoji collage. Your job is to RECOVER the layout — not invent a new one.",
+		"",
+		"For EVERY visible emoji glyph you can identify:",
+		"1. Name which catalog emoji it is (best match).",
+		"2. Measure its center as normalized x,y in 0–1 over the full image frame.",
+		"3. Estimate rotation in degrees (clockwise from upright).",
+		"4. Estimate scale relative to the frame (body ~3–4, feathers ~1.2–1.6).",
+		"5. Assign z from back to front.",
+		"",
+		"Be exhaustive on repeated parts (each feather is its own element).",
+		"Do not add emojis that are not visible. Do not drop visible ones.",
+		"Set width/height to the image aspect with longest side 1024.",
+		"",
+		schemaHint(1024, 1024),
 		"",
 		"Catalog:",
 		catalogTextForPrompt()
@@ -58,7 +107,9 @@ function buildComposePrompt(animalName) {
 function extractJson(text) {
 	var trimmed = (text || "").trim(),
 			fence = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i),
-			start, end, slice;
+			start,
+			end,
+			slice;
 
 	if (fence) {
 		trimmed = fence[1].trim();
@@ -91,26 +142,34 @@ function fileToGenerativePart(file) {
 	});
 }
 
-async function callGemini(apiKey, animalName, imageFile) {
-	var prompt = buildComposePrompt(animalName),
-			parts = [{ text: prompt }],
-			lastError = null,
-			i, model, url, body, response, data, text;
-
-	if (imageFile) {
-		parts.push({
-			text: "Optional reference image of the animal (use as proportion/pose guide, do not try to pixel-copy it):"
+function urlToGenerativePart(url) {
+	return fetch(url)
+		.then(function (r) {
+			if (!r.ok) throw new Error("Could not fetch " + url);
+			return r.blob();
+		})
+		.then(function (blob) {
+			return fileToGenerativePart(
+				new File([blob], "reference.png", { type: blob.type || "image/png" })
+			);
 		});
-		parts.push(await fileToGenerativePart(imageFile));
-	}
+}
 
-	body = {
-		contents: [{ role: "user", parts: parts }],
-		generationConfig: {
-			temperature: 0.9,
-			responseMimeType: "application/json"
-		}
-	};
+async function geminiJson(apiKey, parts, temperature) {
+	var body = {
+				contents: [{ role: "user", parts: parts }],
+				generationConfig: {
+					temperature: temperature == null ? 0.4 : temperature,
+					responseMimeType: "application/json"
+				}
+			},
+			lastError = null,
+			i,
+			model,
+			url,
+			response,
+			data,
+			text;
 
 	for (i = 0; i < GEMINI_MODELS.length; i++) {
 		model = GEMINI_MODELS[i];
@@ -139,7 +198,11 @@ async function callGemini(apiKey, animalName, imageFile) {
 				data.candidates[0] &&
 				data.candidates[0].content &&
 				data.candidates[0].content.parts &&
-				data.candidates[0].content.parts.map(function (p) { return p.text || ""; }).join("");
+				data.candidates[0].content.parts
+					.map(function (p) {
+						return p.text || "";
+					})
+					.join("");
 			if (!text) {
 				lastError = new Error("Empty response from " + model);
 				continue;
@@ -151,4 +214,37 @@ async function callGemini(apiKey, animalName, imageFile) {
 	}
 
 	throw lastError || new Error("All Gemini models failed.");
+}
+
+async function callGemini(apiKey, animalName, imageFile) {
+	var parts = [{ text: buildComposePrompt(animalName, !!imageFile) }];
+	if (imageFile) {
+		parts.push({
+			text: "Reference image — ground part placement, pose, and proportions to this frame:"
+		});
+		parts.push(await fileToGenerativePart(imageFile));
+	}
+	return geminiJson(apiKey, parts, imageFile ? 0.5 : 0.9);
+}
+
+/**
+ * Recover a composition JSON by reading an existing emoji-collage image
+ * (vision grounding), instead of inventing a layout from a name alone.
+ */
+async function traceCompositionFromImage(apiKey, imageFileOrUrl) {
+	var parts = [{ text: buildTracePrompt() }],
+			imagePart;
+
+	parts.push({
+		text: "Trace this emoji composition image into grounded element coordinates:"
+	});
+
+	if (typeof imageFileOrUrl === "string") {
+		imagePart = await urlToGenerativePart(imageFileOrUrl);
+	} else {
+		imagePart = await fileToGenerativePart(imageFileOrUrl);
+	}
+	parts.push(imagePart);
+
+	return geminiJson(apiKey, parts, 0.2);
 }

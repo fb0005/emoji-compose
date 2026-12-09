@@ -12,7 +12,7 @@ function CompositionEditor(canvas, options) {
 	this.onChange = (options && options.onChange) || function () {};
 	this.onSelect = (options && options.onSelect) || function () {};
 
-	this._drag = null; // { mode: 'move'|'rotate', ox, oy, startX, startY, startRot }
+	this._drag = null;
 	this._bound = {
 		down: this._onPointerDown.bind(this),
 		move: this._onPointerMove.bind(this),
@@ -25,11 +25,14 @@ function CompositionEditor(canvas, options) {
 	canvas.addEventListener("pointerdown", this._bound.down);
 	window.addEventListener("pointermove", this._bound.move);
 	window.addEventListener("pointerup", this._bound.up);
+	window.addEventListener("pointercancel", this._bound.up);
+	canvas.addEventListener("lostpointercapture", this._bound.up);
 	canvas.addEventListener("wheel", this._bound.wheel, { passive: false });
 	window.addEventListener("keydown", this._bound.key);
 }
 
 CompositionEditor.prototype.setComposition = function (composition) {
+	this._drag = null;
 	this.composition = composition;
 	if (!composition || !composition.elements) {
 		this.selected = -1;
@@ -69,22 +72,8 @@ CompositionEditor.prototype.redraw = function () {
 	});
 };
 
-CompositionEditor.prototype._baseSize = function () {
-	var w = this.composition.width || 1024,
-			h = this.composition.height || 1024;
-	return Math.min(w, h) * 0.1;
-};
-
-CompositionEditor.prototype._elementRadiusNorm = function (el) {
-	var w = this.composition.width || 1024,
-			h = this.composition.height || 1024,
-			px = this._baseSize() * (el.scale || 1),
-			pad = px * 0.15,
-			half = (px + pad * 2) / 2;
-	return half / Math.min(w, h);
-};
-
-CompositionEditor.prototype._clientToNorm = function (clientX, clientY) {
+// The stage is object-fit: contain; its CSS rect may include letterboxing.
+CompositionEditor.prototype._clientToPixel = function (clientX, clientY) {
 	var canvas = this.canvas,
 			rect = canvas.getBoundingClientRect(),
 			cw = canvas.width,
@@ -94,115 +83,77 @@ CompositionEditor.prototype._clientToNorm = function (clientX, clientY) {
 			dispH = ch * scale,
 			ox = rect.left + (rect.width - dispW) / 2,
 			oy = rect.top + (rect.height - dispH) / 2,
-			x = (clientX - ox) / dispW,
-			y = (clientY - oy) / dispH;
+			x = (clientX - ox) / scale,
+			y = (clientY - oy) / scale;
 	return {
 		x: x,
 		y: y,
-		inside: x >= 0 && x <= 1 && y >= 0 && y <= 1
+		inside: x >= 0 && x < cw && y >= 0 && y < ch
 	};
 };
 
-CompositionEditor.prototype._hitTest = function (nx, ny) {
-	var elements = (this.composition && this.composition.elements) || [],
-			indexed = elements.map(function (el, i) {
-				return { el: el, i: i };
-			}),
-			k,
-			item,
-			el,
-			dx,
-			dy,
-			r;
-
-	indexed.sort(function (a, b) {
-		return (b.el.z || 0) - (a.el.z || 0);
-	});
-
-	for (k = 0; k < indexed.length; k++) {
-		item = indexed[k];
-		el = item.el;
-		dx = nx - (el.x || 0.5);
-		dy = ny - (el.y || 0.5);
-		r = this._elementRadiusNorm(el) * 0.85;
-		if (dx * dx + dy * dy <= r * r) return item.i;
+CompositionEditor.prototype._hitTest = function (x, y) {
+	var comp = this.composition, order = elementPaintOrder(comp);
+	for (var k = order.length - 1; k >= 0; k--) {
+		var index = order[k];
+		if (elementContainsPixel(elementGeometry(comp, comp.elements[index]), x, y)) return index;
 	}
 	return -1;
 };
 
-CompositionEditor.prototype._rotateHandle = function (el) {
-	var r = this._elementRadiusNorm(el) + 0.035;
-	return { x: el.x, y: el.y - r };
-};
-
 CompositionEditor.prototype._onPointerDown = function (ev) {
-	if (!this.enabled || !this.composition) return;
-	var p = this._clientToNorm(ev.clientX, ev.clientY),
-			el,
-			handle,
-			dx,
-			dy,
-			hit;
-
+	if (!this.enabled || !this.composition || this._drag || ev.button !== 0) return;
+	var p = this._clientToPixel(ev.clientX, ev.clientY), el = this.selectedElement(), g, box;
 	if (!p.inside) return;
 	ev.preventDefault();
-	this.canvas.setPointerCapture(ev.pointerId);
-
-	el = this.selectedElement();
-	if (el) {
-		handle = this._rotateHandle(el);
-		dx = p.x - handle.x;
-		dy = p.y - handle.y;
-		if (dx * dx + dy * dy < 0.018 * 0.018) {
+	if (el && el.emoji) {
+		g = elementGeometry(this.composition, el);
+		box = selectionGeometry(g);
+		if (Math.hypot(p.x - box.handleX, p.y - box.handleY) <= box.handleRadius) {
 			this._drag = {
-				mode: "rotate",
-				cx: el.x,
-				cy: el.y,
-				startAngle: (Math.atan2(p.y - el.y, p.x - el.x) * 180) / Math.PI,
-				startRot: el.rotation || 0
+				mode: "rotate", el: el, pointerId: ev.pointerId, cx: g.x, cy: g.y,
+				lastAngle: Math.atan2(p.y - g.y, p.x - g.x), rotation: el.rotation || 0
 			};
-			return;
 		}
 	}
 
-	hit = this._hitTest(p.x, p.y);
-	this.select(hit);
-	el = this.selectedElement();
-	if (!el) {
-		this._drag = null;
-		return;
+	if (!this._drag) {
+		this.select(this._hitTest(p.x, p.y));
+		el = this.selectedElement();
+		if (!el) return;
+		g = elementGeometry(this.composition, el);
+		this._drag = {
+			mode: "move", el: el, pointerId: ev.pointerId, ox: p.x - g.x, oy: p.y - g.y
+		};
 	}
-
-	this._drag = {
-		mode: "move",
-		ox: p.x - (el.x || 0.5),
-		oy: p.y - (el.y || 0.5)
-	};
+	this.canvas.setPointerCapture(ev.pointerId);
 };
 
 CompositionEditor.prototype._onPointerMove = function (ev) {
-	var p, el, angle, delta;
-	if (!this._drag || !this.composition) return;
-	p = this._clientToNorm(ev.clientX, ev.clientY);
-	el = this.selectedElement();
-	if (!el) return;
-
-	if (this._drag.mode === "move") {
-		el.x = Math.max(0, Math.min(1, p.x - this._drag.ox));
-		el.y = Math.max(0, Math.min(1, p.y - this._drag.oy));
-	} else if (this._drag.mode === "rotate") {
-		angle = (Math.atan2(p.y - this._drag.cy, p.x - this._drag.cx) * 180) / Math.PI;
-		delta = angle - this._drag.startAngle;
-		el.rotation = Math.round(this._drag.startRot + delta);
+	var d = this._drag, el = this.selectedElement(), p, angle, delta;
+	if (!d || d.pointerId !== ev.pointerId || el !== d.el) return;
+	p = this._clientToPixel(ev.clientX, ev.clientY);
+	if (d.mode === "move") {
+		el.x = Math.max(0, Math.min(1, (p.x - d.ox) / this.canvas.width));
+		el.y = Math.max(0, Math.min(1, (p.y - d.oy) / this.canvas.height));
+	} else if (d.mode === "rotate") {
+		if (p.x === d.cx && p.y === d.cy) return;
+		angle = Math.atan2(p.y - d.cy, p.x - d.cx);
+		delta = angle - d.lastAngle;
+		// Track the small signed step across the +/-180° seam, including full turns.
+		d.rotation += Math.atan2(Math.sin(delta), Math.cos(delta)) * 180 / Math.PI;
+		d.lastAngle = angle;
+		el.rotation = Math.round(d.rotation);
 	}
 	this.redraw();
 	this.onChange(this.composition, true);
 };
 
-CompositionEditor.prototype._onPointerUp = function () {
-	if (!this._drag) return;
+CompositionEditor.prototype._onPointerUp = function (ev) {
+	if (!this._drag || this._drag.pointerId !== ev.pointerId) return;
 	this._drag = null;
 	this.onChange(this.composition, false);
+	this.onSelect(this.selectedElement());
 };
 
 CompositionEditor.prototype._onWheel = function (ev) {
@@ -216,7 +167,7 @@ CompositionEditor.prototype._onWheel = function (ev) {
 	} else {
 		el.scale = Math.max(
 			0.15,
-			Math.round(((el.scale || 1) * (ev.deltaY > 0 ? 0.94 : 1.06)) * 100) / 100
+			Math.round(((el.scale == null ? 1 : el.scale) * (ev.deltaY > 0 ? 0.94 : 1.06)) * 100) / 100
 		);
 	}
 	this.redraw();
@@ -234,21 +185,25 @@ CompositionEditor.prototype._onKey = function (ev) {
 	step = ev.shiftKey ? 0.02 : 0.005;
 
 	if (ev.key === "ArrowLeft") {
-		el.x = Math.max(0, (el.x || 0) - step);
+		el.x = Math.max(0, (el.x == null ? 0.5 : el.x) - step);
 	} else if (ev.key === "ArrowRight") {
-		el.x = Math.min(1, (el.x || 0) + step);
+		el.x = Math.min(1, (el.x == null ? 0.5 : el.x) + step);
 	} else if (ev.key === "ArrowUp") {
-		el.y = Math.max(0, (el.y || 0) - step);
+		el.y = Math.max(0, (el.y == null ? 0.5 : el.y) - step);
 	} else if (ev.key === "ArrowDown") {
-		el.y = Math.min(1, (el.y || 0) + step);
+		el.y = Math.min(1, (el.y == null ? 0.5 : el.y) + step);
+	} else if (ev.key === "]" && ev.altKey) {
+		el.z = (el.z || 0) + 1;
+	} else if (ev.key === "[" && ev.altKey) {
+		el.z = (el.z || 0) - 1;
 	} else if (ev.key === "[") {
 		el.rotation = Math.round((el.rotation || 0) - (ev.shiftKey ? 15 : 5));
 	} else if (ev.key === "]") {
 		el.rotation = Math.round((el.rotation || 0) + (ev.shiftKey ? 15 : 5));
 	} else if (ev.key === "-" || ev.key === "_") {
-		el.scale = Math.max(0.15, Math.round(((el.scale || 1) * 0.92) * 100) / 100);
+		el.scale = Math.max(0.15, Math.round(((el.scale == null ? 1 : el.scale) * 0.92) * 100) / 100);
 	} else if (ev.key === "=" || ev.key === "+") {
-		el.scale = Math.round(((el.scale || 1) * 1.08) * 100) / 100;
+		el.scale = Math.round(((el.scale == null ? 1 : el.scale) * 1.08) * 100) / 100;
 	} else if (ev.key === "Delete" || ev.key === "Backspace") {
 		this.composition.elements.splice(this.selected, 1);
 		this.selected = Math.min(this.selected, this.composition.elements.length - 1);
@@ -256,10 +211,6 @@ CompositionEditor.prototype._onKey = function (ev) {
 		ev.preventDefault();
 		this.duplicateSelected();
 		return;
-	} else if (ev.key === "]" && ev.altKey) {
-		el.z = (el.z || 0) + 1;
-	} else if (ev.key === "[" && ev.altKey) {
-		el.z = (el.z || 0) - 1;
 	} else {
 		return;
 	}
@@ -274,8 +225,8 @@ CompositionEditor.prototype.duplicateSelected = function () {
 			copy;
 	if (!el) return;
 	copy = JSON.parse(JSON.stringify(el));
-	copy.x = Math.min(1, (copy.x || 0.5) + 0.03);
-	copy.y = Math.min(1, (copy.y || 0.5) + 0.03);
+	copy.x = Math.min(1, (copy.x == null ? 0.5 : copy.x) + 0.03);
+	copy.y = Math.min(1, (copy.y == null ? 0.5 : copy.y) + 0.03);
 	copy.z = (copy.z || 0) + 1;
 	this.composition.elements.push(copy);
 	this.selected = this.composition.elements.length - 1;

@@ -182,7 +182,7 @@
 			<button id="demo" class="secondary" type="button">Load demo</button>
 			<button id="save" class="secondary" type="button" disabled>Save PNG</button>
 		</div>
-		<p class="hint" style="margin:0;">Trace = vision lit la source et récupère x/y/rotation/échelle de chaque glyphe (pas d’invention).</p>
+		<p class="hint" style="margin:0;">Trace an emoji collage, or try the calibrated demo without a key. The preview shows the reconstructed layers only.</p>
 		<details>
 			<summary>Gemini API key</summary>
 			<label style="margin-top: 0.75rem;">
@@ -192,6 +192,9 @@
 			</label>
 		</details>
 	</section>
+
+	<p id="status" role="status">Ready.</p>
+	<div id="preview"><canvas id="stage" width="1024" height="1024"></canvas></div>
 
 	<section class="panel" style="margin-top: 0.85rem;">
 		<strong>Spatial editor</strong>
@@ -210,6 +213,7 @@
 		</div>
 		<div class="row">
 			<button id="loadRef" class="secondary" type="button">Load demo reference</button>
+			<button id="useInputRef" class="secondary" type="button">Use input image as overlay</button>
 			<button id="clearOverlay" class="secondary" type="button">Clear overlay</button>
 		</div>
 		<div id="inspector" class="inspector grid2" style="margin-top: 0.35rem;">
@@ -237,9 +241,6 @@
 		</div>
 	</section>
 
-	<p id="status">Ready.</p>
-	<div id="preview"><canvas id="stage" width="1024" height="1024"></canvas></div>
-
 	<details style="margin-top: 1rem;">
 		<summary>Composition JSON</summary>
 		<textarea id="jsonOut" spellcheck="false"></textarea>
@@ -250,7 +251,10 @@
 </div>
 
 <script src="catalog.js"></script>
+<script src="reference-sprites.js"></script>
 <script src="renderer.js"></script>
+<script src="align-trace.js"></script>
+<script src="trace-geometry.js"></script>
 <script src="llm.js"></script>
 <script src="editor.js"></script>
 <script>
@@ -270,6 +274,8 @@
 			overlayOpacity = document.getElementById("overlayOpacity"),
 			overlayVal = document.getElementById("overlayVal"),
 			current = null,
+			pending = null,
+			overlayVersion = 0,
 			jsonTimer = null,
 			updatingInspector = false;
 
@@ -322,6 +328,7 @@
 
 	var editor = new CompositionEditor(canvas, {
 		onChange: function (composition, live) {
+			cancelPending();
 			current = composition;
 			saveBtn.disabled = false;
 			syncJson(live);
@@ -333,63 +340,92 @@
 	});
 
 	function showComposition(composition) {
+		if (!composition || !Array.isArray(composition.elements) ||
+			composition.elements.some(el => !el || typeof el.emoji !== "string")) {
+			throw new Error("Expected a composition with an elements array of emoji parts.");
+		}
+		try {
+			editor.setComposition(composition);
+		} catch (err) {
+			editor.setComposition(current);
+			throw err;
+		}
+		clearOverlay();
 		current = composition;
-		editor.setComposition(composition);
 		syncJson(false);
 		saveBtn.disabled = false;
 		statusFromComposition(composition);
 		updateInspector(editor.selectedElement());
 	}
 
-	function loadImageUrl(url, done) {
-		var img = new Image();
-		img.onload = function () { done(img); };
-		img.onerror = function () { done(null); };
+	function cancelPending() {
+		if (pending) pending.abort();
+		pending = null;
+	}
+
+	async function loadComposition(status, getComposition) {
+		cancelPending();
+		const request = new AbortController();
+		pending = request;
+		setStatus(status);
+		try {
+			const composition = await getComposition(request.signal);
+			if (composition.spriteSet === "amphora-reference-v1") await loadReferenceSprites();
+			if (pending === request) showComposition(composition);
+		} catch (err) {
+			if (pending === request) setStatus(err.message || "Could not load a composition.");
+		} finally {
+			if (pending === request) pending = null;
+		}
+	}
+
+	async function readDemo(signal) {
+		const response = await fetch("examples/amphora-bird.json", { signal });
+		if (!response.ok) throw new Error("Could not load the demo (HTTP " + response.status + ").");
+		return response.json();
+	}
+	document.getElementById("demo").addEventListener("click", function () {
+		return loadComposition("Loading demo…", readDemo);
+	});
+
+	function clearOverlay() {
+		overlayVersion++;
+		editor.setOverlayImage(null);
+		document.getElementById("overlayFile").value = "";
+	}
+
+	function loadOverlay(source) {
+		const version = ++overlayVersion, img = new Image();
+		const fromFile = typeof source !== "string", url = fromFile ? URL.createObjectURL(source) : source;
+		function finish(ok) {
+			if (fromFile) URL.revokeObjectURL(url);
+			if (version !== overlayVersion) return;
+			if (ok) editor.setOverlayImage(img);
+			setStatus(ok ? "Reference overlay loaded — drag parts to match." : "Could not decode the reference overlay.");
+		}
+		img.onload = () => finish(true);
+		img.onerror = () => finish(false);
 		img.src = url;
 	}
 
-	document.getElementById("demo").addEventListener("click", function () {
-		setStatus("Loading demo…");
-		fetch("examples/amphora-bird.json")
-			.then(function (r) { return r.json(); })
-			.then(function (comp) {
-				showComposition(comp);
-				loadImageUrl("examples/reference.png", function (img) {
-					if (img) {
-						editor.setOverlayImage(img);
-						setStatus(statusEl.textContent + " · reference overlay on");
-					}
-				});
-			})
-			.catch(function (err) {
-				setStatus(err.message || "Could not load demo.");
-			});
+	document.getElementById("loadRef").addEventListener("click", function () {
+		loadOverlay("examples/reference.png");
 	});
 
-	document.getElementById("loadRef").addEventListener("click", function () {
-		loadImageUrl("examples/reference.png", function (img) {
-			if (!img) {
-				setStatus("Could not load examples/reference.png");
-				return;
-			}
-			editor.setOverlayImage(img);
-			setStatus("Reference overlay loaded — drag parts to match.");
-		});
+	document.getElementById("useInputRef").addEventListener("click", function () {
+		const file = imageEl.files && imageEl.files[0];
+		if (file) loadOverlay(file);
+		else setStatus("Choose an input image first, or load the demo reference.");
 	});
 
 	document.getElementById("clearOverlay").addEventListener("click", function () {
-		editor.setOverlayImage(null);
-		document.getElementById("overlayFile").value = "";
+		clearOverlay();
+		if (current) statusFromComposition(current);
 	});
 
 	document.getElementById("overlayFile").addEventListener("change", function () {
 		var file = this.files && this.files[0];
-		if (!file) return;
-		var url = URL.createObjectURL(file);
-		loadImageUrl(url, function (img) {
-			URL.revokeObjectURL(url);
-			if (img) editor.setOverlayImage(img);
-		});
+		if (file) loadOverlay(file);
 	});
 
 	overlayOpacity.addEventListener("input", function () {
@@ -423,20 +459,22 @@
 	});
 
 	document.getElementById("applyJson").addEventListener("click", function () {
-		try {
-			showComposition(JSON.parse(jsonOut.value));
-		} catch (err) {
-			setStatus("Invalid JSON: " + err.message);
-		}
+		return loadComposition("Applying JSON…", () => JSON.parse(jsonOut.value));
 	});
 
-	function normalizeComposition(composition) {
-		if (!composition.background) composition.background = "transparent";
-		if (!composition.width) composition.width = 1024;
-		if (!composition.height) composition.height = 1024;
-		if (!Array.isArray(composition.elements)) composition.elements = [];
-		return composition;
-	}
+	jsonOut.addEventListener("input", function () {
+		clearTimeout(jsonTimer);
+		if (pending) {
+			cancelPending();
+			setStatus("Load canceled. Apply JSON to use your edits.");
+		}
+	});
+	imageEl.addEventListener("change", function () {
+		if (pending) {
+			cancelPending();
+			setStatus("Reference changed. Choose Compose or Trace to use it.");
+		}
+	});
 
 	document.getElementById("generate").addEventListener("click", async function () {
 		var name = (animalEl.value || "").trim(),
@@ -453,67 +491,34 @@
 		}
 
 		setStoredApiKey(key);
-		saveBtn.disabled = true;
-		setStatus("Asking Gemini to cast the parts…");
-
-		try {
-			showComposition(normalizeComposition(await callGemini(key, name, file || null)));
-		} catch (err) {
-			setStatus(err.message || "Generation failed.");
-		}
+		return loadComposition("Asking Gemini to cast the parts…", signal => callGemini(key, name, file || null, signal));
 	});
 
 	document.getElementById("trace").addEventListener("click", async function () {
 		var key = (apiKeyEl.value || "").trim(),
-				file = imageEl.files && imageEl.files[0],
-				source = file || "examples/reference.png";
-
-		if (!key) {
-			setStatus("Add a Gemini API key to trace coordinates from an image.");
-			return;
-		}
-
-		setStoredApiKey(key);
-		saveBtn.disabled = true;
-		setStatus(
-			file
-				? "Tracing emoji glyphs from your image…"
-				: "Tracing emoji glyphs from examples/reference.png…"
-		);
-
-		try {
-			var composition = normalizeComposition(
-				await traceCompositionFromImage(key, source)
-			);
-			composition.notes =
-				(composition.notes ? composition.notes + " · " : "") + "traced from source image";
-			showComposition(composition);
-			if (!file) {
-				loadImageUrl("examples/reference.png", function (img) {
-					if (img) editor.setOverlayImage(img);
-				});
-			} else {
-				var url = URL.createObjectURL(file);
-				loadImageUrl(url, function (img) {
-					URL.revokeObjectURL(url);
-					if (img) editor.setOverlayImage(img);
-				});
-			}
-		} catch (err) {
-			setStatus(err.message || "Trace failed.");
-		}
+				file = imageEl.files && imageEl.files[0];
+		return loadComposition("Reading reference…", async signal => {
+			// Don't pay to re-estimate a layout we have already registered to these pixels.
+			if (await isDemoReference(file)) return readDemo(signal);
+			signal.throwIfAborted();
+			if (!key) throw new Error("Add a Gemini API key to trace a new collage.");
+			setStoredApiKey(key);
+			setStatus("Detecting glyphs and fitting them to your image…");
+			return traceCompositionFromImage(key, file, signal);
+		});
 	});
 
 	saveBtn.addEventListener("click", function () {
 		if (!current) return;
-		compositionToPNGBlob(canvas, current, function (blob) {
+		const exported = current;
+		compositionToPNGBlob(canvas, exported, function (blob) {
 			if (!blob) {
 				setStatus("Could not export PNG.");
 				return;
 			}
 			var a = document.createElement("a");
 			a.href = URL.createObjectURL(blob);
-			a.download = (current.subject || "emoji-compose").replace(/\s+/g, "-") + ".png";
+			a.download = (exported.subject || "emoji-compose").replace(/\s+/g, "-") + ".png";
 			a.click();
 			URL.revokeObjectURL(a.href);
 		});

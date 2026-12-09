@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Pixel alignment regression</title>
+<pre id="result">Running…</pre>
+<script src="../renderer.js"></script>
+<script src="../align-trace.js"></script>
+<script>
+(async () => {
+	const pose = { placement:"ink-v1", width:600, height:400, elements:[
+		{ emoji:"🍊", x:.45, y:.55, scale:3.1, rotation:15, z:0 },
+		{ emoji:"🪶", x:.53, y:.48, scale:2.5, rotation:70, z:1, flipX:true }
+	]};
+	const draw = doc => {
+		const c = document.createElement("canvas");
+		renderComposition(c, doc, { exportMode:true });
+		return c;
+	};
+	const source = draw(pose), pixels = c => c.getContext("2d").getImageData(0,0,c.width,c.height).data;
+	const target = pixels(source);
+	const seed = { ...pose, elements:pose.elements.map(el => ({ ...el, x:el.x+.016, rotation:el.rotation+9, scale:el.scale*.94 })) };
+	const original = JSON.stringify(seed);
+	function error(doc) {
+		const data = pixels(draw(doc)); let sum = 0;
+		for (let i=0; i<data.length; i+=4) {
+			for (let c=0; c<3; c++) sum += Math.abs((255-data[i+c])*data[i+3]/255 - (255-target[i+c])*target[i+3]/255);
+		}
+		return sum;
+	}
+	const fitted = await alignTraceToPixels(seed, source);
+	const ratio = error(fitted)/error(seed);
+	if (!(ratio < .65)) throw Error("residual ratio " + ratio);
+	if (JSON.stringify(seed) !== original) throw Error("mutated the vision detections");
+	if (await alignTraceToPixels(seed, source, () => false) !== seed) throw Error("ignored cancellation");
+	document.querySelector("#result").textContent = "PASS: residual ratio " + ratio.toFixed(3);
+})().catch(err => { document.querySelector("#result").textContent = "FAIL: " + err.message; });
+</script>

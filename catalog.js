@@ -63,6 +63,7 @@ var EMOJI_CATALOG = [
 	{ e: "🌿", name: "herb", keywords: ["plant", "green"] },
 	{ e: "👀", name: "eyes", keywords: ["eyes", "pair"] },
 	{ e: "👁️", name: "eye", keywords: ["eye", "single"] },
+	{ e: "👂", name: "ear", keywords: ["ear", "cheek", "curved", "gold"] },
 	{ e: "👅", name: "tongue", keywords: ["mouth", "pink"] },
 	{ e: "👄", name: "mouth", keywords: ["lips", "mouth"] },
 	{ e: "🦷", name: "tooth", keywords: ["tooth", "white", "fang"] },

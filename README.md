@@ -6,27 +6,33 @@ Unlike [emoji-mosaic](https://github.com/fb0005/emoji-mosaic) (which stamps emoj
 
 ## Input
 
-- **Animal name** (required) — including precise species (`red fox`, `barn owl`, `capybara`)
+- **Animal name** — including precise species (`red fox`, `barn owl`, `capybara`)
 - **Reference image** (optional) — subject on a plain / transparent background works best
 
 ## How it works
 
-1. **Compose** — LLM invents a layout from an animal name (+ optional guide image)
-2. **Trace from image** — vision grounding: the model *reads* an existing emoji collage and recovers `x / y / rotation / scale / z` for each glyph (no invention)
-3. **Spatial editor** — drag / rotate / scale over a reference overlay to correct leftovers
-4. Export as a transparent PNG (overlay/gizmos excluded)
+1. **Compose** — Gemini invents a layout from a name (+ optional guide image), returning grounded boxes
+2. **Trace from image** — vision recovers each glyph’s box / rotation / flip / z, then a local pixel fit nudges the poses against the source
+3. **Demo** — a calibrated amphora-bird reconstruction (no API key); each feather is still an editable layer
+4. **Spatial editor** — drag / rotate / scale; reference overlay is opt-in
+5. **Save PNG** — transparent export without overlay or gizmos
+
+## Placement
+
+Documents with `"placement": "ink-v1"` center each glyph on its visible ink. `scale: 1` makes the longest unrotated ink edge 10% of the shorter canvas side. Optional `flipX` mirrors before clockwise rotation. Older JSON without `placement` keeps the legacy font-cell layout.
 
 ## LLM note
 
-Cursor (this chat / Agent) is great for designing prompts and generating example compositions while we build.  
-A **public web app** still needs a model API at runtime — v1 uses **Google Gemini** with an API key you paste locally (stored in `localStorage`, never committed).
+A public static site needs a model API at runtime. Paste a **Google Gemini** key (stored in `localStorage` only). The app discovers a supported Flash/Pro model from your key’s listing.
 
 ## Dev
 
-Open `index.html` via any static server (GitHub Pages, or `python3 -m http.server`).
-
 ```sh
 python3 -m http.server 8130
+# offline checks
+node --test tests/trace.test.cjs
+# open tests/geometry.html, tests/trace-canvas.html, tests/refine.html in a browser
+python3 tools/compare-reference.py path/to/export.png --min-iou 0.9
 ```
 
 ## License

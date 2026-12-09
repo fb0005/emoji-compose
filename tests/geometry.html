@@ -1,0 +1,118 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Composition geometry regression test</title>
+<pre id="result">Running…</pre>
+<canvas id="stage" style="width:400px;height:400px;object-fit:contain"></canvas>
+<script src="../renderer.js"></script>
+<script src="../editor.js"></script>
+<script>
+// Open directly in a browser. Use native emoji, so assertions measure its pixels
+// rather than baking in one platform's glyph artwork.
+(async function () {
+	const stage = document.querySelector("canvas");
+	const editor = new CompositionEditor(stage);
+	const w = 640, h = 320;
+	const doc = {width: w, height: h, placement: "ink-v1", elements: []};
+	const glyph = {emoji: "🛶", x: 0.5, y: 0.5, scale: 4, rotation: 0};
+	const clean = elements => {
+		const c = document.createElement("canvas");
+		renderComposition(c, {...doc, elements}, {exportMode: true});
+		return c;
+	};
+	const pixels = c => c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+	function check(ok, label) { if (!ok) throw Error(label); }
+	function bounds(c) {
+		const a = pixels(c), w = c.width, h = c.height;
+		let l = w, r = -1, t = h, b = -1;
+		for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+			if (a[(y*w+x)*4+3]) { l = Math.min(l,x); r = Math.max(r,x); t = Math.min(t,y); b = y; }
+		}
+		return [l,t,r+1,b+1];
+	}
+	const sprite = inkSprite(glyph.emoji);
+	check(sprite === inkSprite(glyph.emoji), "sprite not reused");
+	check(inkAspect(glyph.emoji) === sprite.width / sprite.height, "ink aspect");
+	check(bounds(sprite).join() === [0,0,sprite.width,sprite.height].join(), "trim all transparent margins");
+	const upright = clean([glyph]), [l,t,r,b] = bounds(upright);
+	check(Math.abs(Math.max(r-l,b-t) - 128) <= 2, "longest ink side");
+	check(Math.abs((r+l)/2-w/2) <= 1 && Math.abs((t+b)/2-h/2) <= 1, "ink bbox centered");
+	const a = pixels(upright), m = pixels(clean([{...glyph, flipX: true, rotation: 90}]));
+	let error = 0, weight = 0;
+	for (let y = t; y < b; y++) for (let x = l; x < r; x++) {
+		const dstX = w/2 - 1 - (y - h/2), dstY = h/2 - 1 - (x - w/2);
+		const i = (y*w+x)*4, j = (dstY*w+dstX)*4;
+		error += Math.abs(a[i+3] - m[j+3]); weight += a[i+3];
+	}
+	check(error / weight < 0.025, "mirror horizontally before clockwise rotation");
+
+	const lower = {emoji: "🟦", scale: 5}, ring = {...glyph, emoji: "💍", rotation: 31, flipX: true};
+	const lo = pixels(clean([lower])), hi = pixels(clean([ring]));
+	doc.elements = [lower, ring];
+	editor.setComposition(doc);
+	let overlap, hole;
+	for (let y = h/2-20; y < h/2+20; y++) for (let x = w/2-20; x < w/2+20; x++) {
+		const i = (y*w+x)*4+3;
+		if (lo[i] < 200) continue;
+		if (hi[i] > 200) overlap = [x+0.5,y+0.5];
+		if (hi[i] === 0) hole = [x+0.5,y+0.5];
+	}
+	check(overlap && editor._hitTest(...overlap) === 1, "later equal-z ink wins");
+	check(hole && editor._hitTest(...hole) === 0, "transparent region exposes lower layer");
+	lower.z = 2;
+	check(editor._hitTest(...overlap) === 0, "z overrides insertion order");
+
+	doc.elements = [glyph];
+	editor.setComposition(doc);
+	stage.setPointerCapture = () => {}; // synthetic events cannot claim device capture
+	const rect = stage.getBoundingClientRect(), k = rect.width/w;
+	const event = (x,y) => ({clientX: rect.left+x*k, clientY: rect.top+(rect.height-h*k)/2+y*k,
+		pointerId: 1, button: 0, preventDefault() {}});
+	check(!editor._clientToPixel(rect.left+10, rect.top+2).inside, "ignore letterbox");
+	let grip;
+	for (let i=3; i<a.length && !grip; i+=4) if (a[i] > 200) {
+		const n = (i-3)/4;
+		grip = [n%w+0.5, Math.floor(n/w)+0.5];
+	}
+	editor._onPointerDown(event(...grip));
+	editor._onPointerMove(event(grip[0]+32,grip[1]+16));
+	editor._onPointerUp(event(...grip));
+	check(editor.selected === 0 && glyph.x === 0.55 && glyph.y === 0.55, "stable off-center drag");
+	const cx = glyph.x*w, cy = glyph.y*h;
+	const box = selectionGeometry(elementGeometry(doc,glyph)), dist = cy-box.handleY;
+	check(stage.getContext("2d").getImageData(box.handleX,box.handleY,1,1).data[3] > 200, "handle is drawn at hit location");
+	editor._onPointerDown(event(box.handleX,box.handleY));
+	editor._onPointerMove(event(cx+dist/Math.SQRT2,cy-dist/Math.SQRT2));
+	editor._onPointerUp(event(...grip));
+	check(glyph.rotation === 45 && glyph.x*w === cx && glyph.y*h === cy, "non-square pixel-space rotation");
+	editor._onWheel({deltaY:-1, preventDefault() {}});
+	check(glyph.scale > 4 && glyph.x*w === cx && glyph.y*h === cy, "scale about ink center");
+
+	const expected = clean([glyph]);
+	editor.setOverlayImage(sprite);
+	const blob = await new Promise(resolve => compositionToPNGBlob(stage,doc,resolve));
+	const bitmap = await createImageBitmap(blob), decoded = document.createElement("canvas");
+	decoded.width = bitmap.width; decoded.height = bitmap.height;
+	decoded.getContext("2d").drawImage(bitmap,0,0);
+	const png = pixels(decoded), original = pixels(expected);
+	check(png.length === original.length && png.every((v,i) => v === original[i]), "export equals clean preview pixels");
+
+	delete doc.placement;
+	doc.elements = [{emoji:"🪶", scale:1.75, rotation:28, x:0, y:0}];
+	const legacy = clean(doc.elements), reference = document.createElement("canvas");
+	reference.width=w; reference.height=h;
+	const old = document.createElement("canvas"), size = 56, pad = Math.ceil(size*0.15);
+	old.width=old.height=size+2*pad;
+	const ctx = old.getContext("2d"); ctx.textAlign="center"; ctx.textBaseline="middle";
+	ctx.font=size+"px Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif";
+	ctx.fillText("🪶",old.width/2,old.height/2+size*0.04);
+	const ref = reference.getContext("2d"); ref.rotate(28*Math.PI/180);
+	ref.drawImage(old,-old.width/2,-old.height/2);
+	const oldPixels=pixels(reference);
+	check(oldPixels.some(v=>v) && pixels(legacy).every((v,i)=>v===oldPixels[i]), "legacy baseline, size and zero origin");
+	editor.setComposition(doc);
+	editor.select(0);
+	editor.duplicateSelected();
+	check(doc.elements[1].x === 0.03 && doc.elements[1].y === 0.03, "duplicate from zero");
+	document.querySelector("#result").textContent = "PASS";
+})().catch(err => { document.querySelector("#result").textContent = "FAIL: " + err.stack; });
+</script>

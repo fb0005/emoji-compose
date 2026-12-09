@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Grounded trace — real canvas test</title>
+<pre id="result">Running…</pre>
+<script src="../catalog.js"></script>
+<script src="../renderer.js"></script>
+<script src="../align-trace.js"></script>
+<script src="../trace-geometry.js"></script>
+<script src="../llm.js"></script>
+<script>
+// No network. Simulate a perfect detector by measuring an actual rendered
+// glyph in an asymmetric frame. An oriented rectangle approximation fails
+// this test for a diagonal glyph, even when the supplied detection is exact.
+(async () => {
+	const canvas = document.createElement("canvas");
+	const pose = { emoji: "🪶", x: 0.41, y: 0.62, rotation: 53, flipX: true, scale: 4, z: 7 };
+	const source = { placement: "ink-v1", width: 900, height: 600, elements: [pose] };
+	renderComposition(canvas, source, { exportMode: true });
+	const rgba = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+	let xmin = canvas.width, ymin = canvas.height, xmax = -1, ymax = -1;
+	for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
+		if (rgba[4 * (y * canvas.width + x) + 3] < 2) continue;
+		xmin = Math.min(xmin, x); xmax = Math.max(xmax, x + 1);
+		ymin = Math.min(ymin, y); ymax = Math.max(ymax, y + 1);
+	}
+	const box = [ymin / canvas.height, xmin / canvas.width, ymax / canvas.height, xmax / canvas.width]
+		.map(v => Math.round(v * 1000));
+	const blob = await new Promise(resolve => canvas.toBlob(resolve));
+	window.fetch = async (url, opts) => {
+		if (opts.method === "GET") return Response.json({ models: [
+			{ name: "models/gemini-2.5-flash", supportedGenerationMethods: ["generateContent"] }
+		] });
+		const parts = JSON.parse(opts.body).contents[0].parts;
+		if (!parts[1].text.includes("900 × 600") || atob(parts[0].inlineData.data).slice(1, 4) !== "PNG")
+			throw new Error("Missing actual decoded dimensions or source PNG.");
+		const returned = { subject: "synthetic feather", elements: [{ ...pose, box_2d: box }] };
+		return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(returned) }] } }] });
+	};
+	const comp = await traceCompositionFromImage("mock", blob);
+	const el = comp.elements[0], dx = Math.abs(el.x - pose.x) * 900, dy = Math.abs(el.y - pose.y) * 600;
+	const scaleError = Math.abs(el.scale - pose.scale) / pose.scale;
+	if (comp.width !== 1024 || comp.height !== 683 || dx > 2 || dy > 2 || scaleError > 0.02 ||
+		el.rotation !== pose.rotation || el.flipX !== true || el.z !== 7) throw new Error(JSON.stringify(el));
+	document.querySelector("#result").textContent = `PASS: center error ${dx.toFixed(2)}, ${dy.toFixed(2)} source px; scale error ${(scaleError * 100).toFixed(2)}%`;
+})().catch(err => { document.querySelector("#result").textContent = "FAIL: " + err.message; });
+</script>

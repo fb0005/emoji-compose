@@ -19,16 +19,20 @@
  *   }]
  * }
  *
- * Emojis are first rasterized upright into ImageBitmaps / canvases, then
- * drawn with drawImage + rotate. That keeps perspective transforms reliable
- * across browsers that refuse to rotate color-emoji fillText glyphs.
+ * opts:
+ *   overlayImage, overlayOpacity — reference ghost under the parts
+ *   selectedIndex — draw transform gizmos for that element
+ *   exportMode — skip overlay + gizmos
  */
 var _emojiSpriteCache = Object.create(null);
 
 function rasterizeEmoji(emoji, pixelSize) {
 	var key = emoji + "@" + pixelSize,
 			cached = _emojiSpriteCache[key],
-			pad, size, c, ctx;
+			pad,
+			size,
+			c,
+			ctx;
 
 	if (cached) return cached;
 
@@ -49,8 +53,76 @@ function rasterizeEmoji(emoji, pixelSize) {
 	return c;
 }
 
-function renderComposition(canvas, composition) {
-	var width = composition.width || 1024,
+function drawOverlayContain(ctx, img, width, height, opacity) {
+	var iw = img.naturalWidth || img.width,
+			ih = img.naturalHeight || img.height,
+			scale,
+			dw,
+			dh,
+			dx,
+			dy;
+
+	if (!iw || !ih) return;
+	scale = Math.min(width / iw, height / ih);
+	dw = iw * scale;
+	dh = ih * scale;
+	dx = (width - dw) / 2;
+	dy = (height - dh) / 2;
+	ctx.save();
+	ctx.globalAlpha = opacity;
+	ctx.drawImage(img, dx, dy, dw, dh);
+	ctx.restore();
+}
+
+function drawSelectionGizmo(ctx, el, width, height, baseSize) {
+	var px = (el.x || 0.5) * width,
+			py = (el.y || 0.5) * height,
+			fontSize = Math.max(8, Math.round(baseSize * (el.scale || 1))),
+			radius = (fontSize + fontSize * 0.3) / 2 + 10,
+			handleY;
+
+	ctx.save();
+	ctx.strokeStyle = "rgba(42, 111, 94, 0.95)";
+	ctx.fillStyle = "rgba(42, 111, 94, 0.95)";
+	ctx.lineWidth = 2;
+	ctx.setLineDash([6, 4]);
+	ctx.beginPath();
+	ctx.arc(px, py, radius, 0, Math.PI * 2);
+	ctx.stroke();
+	ctx.setLineDash([]);
+
+	handleY = py - radius - 18;
+	ctx.beginPath();
+	ctx.moveTo(px, py - radius);
+	ctx.lineTo(px, handleY);
+	ctx.stroke();
+	ctx.beginPath();
+	ctx.arc(px, handleY, 8, 0, Math.PI * 2);
+	ctx.fill();
+
+	ctx.font = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
+	ctx.fillStyle = "rgba(28, 25, 22, 0.85)";
+	ctx.textAlign = "left";
+	ctx.textBaseline = "top";
+	ctx.fillText(
+		(el.emoji || "") +
+			"  x:" +
+			(el.x || 0).toFixed(2) +
+			" y:" +
+			(el.y || 0).toFixed(2) +
+			" r:" +
+			Math.round(el.rotation || 0) +
+			"° s:" +
+			(el.scale || 1).toFixed(2),
+		px + radius + 10,
+		py - 8
+	);
+	ctx.restore();
+}
+
+function renderComposition(canvas, composition, opts) {
+	var options = opts || {},
+			width = composition.width || 1024,
 			height = composition.height || 1024,
 			ctx = canvas.getContext("2d"),
 			elements = (composition.elements || []).slice(),
@@ -60,7 +132,8 @@ function renderComposition(canvas, composition) {
 			el,
 			fontSize,
 			sprite,
-			drawSize;
+			drawSize,
+			exportMode = !!options.exportMode;
 
 	canvas.width = width;
 	canvas.height = height;
@@ -69,6 +142,20 @@ function renderComposition(canvas, composition) {
 	if (composition.background && composition.background !== "transparent") {
 		ctx.fillStyle = composition.background;
 		ctx.fillRect(0, 0, width, height);
+	}
+
+	if (
+		!exportMode &&
+		options.overlayImage &&
+		(options.overlayOpacity == null ? 0.35 : options.overlayOpacity) > 0
+	) {
+		drawOverlayContain(
+			ctx,
+			options.overlayImage,
+			width,
+			height,
+			options.overlayOpacity == null ? 0.35 : options.overlayOpacity
+		);
 	}
 
 	elements.sort(function (a, b) {
@@ -91,10 +178,27 @@ function renderComposition(canvas, composition) {
 		ctx.drawImage(sprite, -drawSize / 2, -drawSize / 2, drawSize, drawSize);
 		ctx.restore();
 	}
+
+	if (
+		!exportMode &&
+		options.selectedIndex != null &&
+		options.selectedIndex >= 0 &&
+		composition.elements[options.selectedIndex]
+	) {
+		drawSelectionGizmo(
+			ctx,
+			composition.elements[options.selectedIndex],
+			width,
+			height,
+			baseSize
+		);
+	}
 }
 
-function compositionToPNGBlob(canvas, done) {
-	canvas.toBlob(function (blob) {
+function compositionToPNGBlob(canvas, composition, done) {
+	var exportCanvas = document.createElement("canvas");
+	renderComposition(exportCanvas, composition, { exportMode: true });
+	exportCanvas.toBlob(function (blob) {
 		done(blob);
 	}, "image/png");
 }

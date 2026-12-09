@@ -39,7 +39,7 @@
 		margin: 0.35rem 0 1.25rem;
 		color: var(--muted);
 		font-size: 1rem;
-		max-width: 40rem;
+		max-width: 42rem;
 	}
 	.panel {
 		display: grid;
@@ -54,12 +54,13 @@
 		gap: 0.35rem;
 		font-size: 0.92rem;
 	}
-	label span {
+	label span, .hint {
 		color: var(--muted);
 		font-size: 0.85rem;
 	}
 	input[type="text"],
 	input[type="password"],
+	input[type="number"],
 	textarea {
 		width: 100%;
 		padding: 0.7rem 0.8rem;
@@ -75,11 +76,20 @@
 		padding: 0.65rem 0;
 		font-size: 0.95rem;
 	}
+	input[type="range"] { width: 100%; }
 	.row {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.6rem;
 		align-items: center;
+	}
+	.grid2 {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 0.75rem;
+	}
+	@media (max-width: 640px) {
+		.grid2 { grid-template-columns: 1fr; }
 	}
 	button, .btn {
 		appearance: none;
@@ -110,8 +120,8 @@
 	}
 	#preview {
 		margin-top: 0.75rem;
-		height: min(70vh, 70dvh);
-		min-height: 260px;
+		height: min(72vh, 72dvh);
+		min-height: 280px;
 		border: 1px dashed var(--line);
 		border-radius: 12px;
 		overflow: hidden;
@@ -123,16 +133,13 @@
 		background-size: 22px 22px;
 		background-position: 0 0, 0 11px, 11px -11px, -11px 0;
 		background-color: #fff;
+		cursor: crosshair;
 	}
 	#preview canvas {
 		display: block;
 		width: 100%;
 		height: 100%;
 		object-fit: contain;
-	}
-	details {
-		border-top: 1px solid var(--line);
-		padding-top: 0.75rem;
 	}
 	details summary {
 		cursor: pointer;
@@ -144,15 +151,20 @@
 		font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 		font-size: 0.8rem;
 	}
-	@media (max-width: 600px) {
-		#preview { height: min(55vh, 55dvh); }
+	.inspector {
+		opacity: 0.55;
+		pointer-events: none;
+	}
+	.inspector.active {
+		opacity: 1;
+		pointer-events: auto;
 	}
 </style>
 <body>
 <div class="wrap">
 	<header>
 		<h1>Emoji Compose</h1>
-		<p>Build animals from emojis by shape and color — name a species, optionally drop a reference image, and let the model cast the parts.</p>
+		<p>Compose animals from emojis by shape and color. Place parts by eye over a reference overlay — drag to move, handle to rotate, scroll to scale.</p>
 	</header>
 
 	<section class="panel">
@@ -161,7 +173,7 @@
 			<input id="animal" type="text" placeholder="e.g. barn owl, red fox, capybara" value="barn owl">
 		</label>
 		<label>
-			Reference image <span>optional — plain / transparent background works best</span>
+			Reference for LLM <span>optional image sent to the model</span>
 			<input id="image" type="file" accept="image/*">
 		</label>
 		<div class="row">
@@ -173,10 +185,54 @@
 			<summary>Gemini API key</summary>
 			<label style="margin-top: 0.75rem;">
 				Key
-				<span>Stored only in this browser’s localStorage. Get one free at Google AI Studio.</span>
+				<span>Stored only in this browser’s localStorage.</span>
 				<input id="apiKey" type="password" placeholder="AIza…" autocomplete="off">
 			</label>
 		</details>
+	</section>
+
+	<section class="panel" style="margin-top: 0.85rem;">
+		<strong>Spatial editor</strong>
+		<p class="hint" style="margin: 0.2rem 0 0.4rem;">
+			Click a part · drag to move · green handle to rotate · scroll = scale · Shift+scroll = rotate · arrows nudge · [ ] rotate · -/= scale · ⌫ delete · ⌘D duplicate
+		</p>
+		<div class="grid2">
+			<label>
+				Reference overlay
+				<input id="overlayFile" type="file" accept="image/*">
+			</label>
+			<label>
+				Overlay opacity <span id="overlayVal">35%</span>
+				<input id="overlayOpacity" type="range" min="0" max="100" value="35">
+			</label>
+		</div>
+		<div class="row">
+			<button id="loadRef" class="secondary" type="button">Load demo reference</button>
+			<button id="clearOverlay" class="secondary" type="button">Clear overlay</button>
+		</div>
+		<div id="inspector" class="inspector grid2" style="margin-top: 0.35rem;">
+			<label>
+				Rotation °
+				<input id="selRot" type="number" step="1" value="0">
+			</label>
+			<label>
+				Scale
+				<input id="selScale" type="number" step="0.05" min="0.15" value="1">
+			</label>
+			<label>
+				Z-index
+				<input id="selZ" type="number" step="1" value="0">
+			</label>
+			<label>
+				Emoji
+				<input id="selEmoji" type="text" value="">
+			</label>
+		</div>
+		<div class="row">
+			<button id="dup" class="secondary" type="button">Duplicate</button>
+			<button id="zUp" class="secondary" type="button">Bring forward</button>
+			<button id="zDown" class="secondary" type="button">Send back</button>
+		</div>
 	</section>
 
 	<p id="status">Ready.</p>
@@ -194,6 +250,7 @@
 <script src="catalog.js"></script>
 <script src="renderer.js"></script>
 <script src="llm.js"></script>
+<script src="editor.js"></script>
 <script>
 (function () {
 	var animalEl = document.getElementById("animal"),
@@ -203,7 +260,16 @@
 			jsonOut = document.getElementById("jsonOut"),
 			canvas = document.getElementById("stage"),
 			saveBtn = document.getElementById("save"),
-			current = null;
+			inspector = document.getElementById("inspector"),
+			selRot = document.getElementById("selRot"),
+			selScale = document.getElementById("selScale"),
+			selZ = document.getElementById("selZ"),
+			selEmoji = document.getElementById("selEmoji"),
+			overlayOpacity = document.getElementById("overlayOpacity"),
+			overlayVal = document.getElementById("overlayVal"),
+			current = null,
+			jsonTimer = null,
+			updatingInspector = false;
 
 	apiKeyEl.value = getStoredApiKey();
 
@@ -211,28 +277,147 @@
 		statusEl.textContent = text;
 	}
 
-	function showComposition(composition) {
-		current = composition;
-		renderComposition(canvas, composition);
-		jsonOut.value = JSON.stringify(composition, null, 2);
-		saveBtn.disabled = false;
+	function syncJson(live) {
+		if (!current) return;
+		if (live) {
+			clearTimeout(jsonTimer);
+			jsonTimer = setTimeout(function () {
+				jsonOut.value = JSON.stringify(current, null, 2);
+			}, 120);
+		} else {
+			jsonOut.value = JSON.stringify(current, null, 2);
+		}
+	}
+
+	function updateInspector(el) {
+		updatingInspector = true;
+		if (!el) {
+			inspector.classList.remove("active");
+			selRot.value = 0;
+			selScale.value = 1;
+			selZ.value = 0;
+			selEmoji.value = "";
+		} else {
+			inspector.classList.add("active");
+			selRot.value = Math.round(el.rotation || 0);
+			selScale.value = el.scale || 1;
+			selZ.value = el.z || 0;
+			selEmoji.value = el.emoji || "";
+		}
+		updatingInspector = false;
+	}
+
+	function statusFromComposition(composition) {
 		setStatus(
 			(composition.subject || "Composition") +
-			" · " +
-			((composition.elements && composition.elements.length) || 0) +
-			" parts" +
-			(composition.notes ? " — " + composition.notes : "")
+				" · " +
+				((composition.elements && composition.elements.length) || 0) +
+				" parts" +
+				(composition.notes ? " — " + composition.notes : "") +
+				" · edit on canvas"
 		);
+	}
+
+	var editor = new CompositionEditor(canvas, {
+		onChange: function (composition, live) {
+			current = composition;
+			saveBtn.disabled = false;
+			syncJson(live);
+			if (!live) statusFromComposition(composition);
+		},
+		onSelect: function (el) {
+			updateInspector(el);
+		}
+	});
+
+	function showComposition(composition) {
+		current = composition;
+		editor.setComposition(composition);
+		syncJson(false);
+		saveBtn.disabled = false;
+		statusFromComposition(composition);
+		updateInspector(editor.selectedElement());
+	}
+
+	function loadImageUrl(url, done) {
+		var img = new Image();
+		img.onload = function () { done(img); };
+		img.onerror = function () { done(null); };
+		img.src = url;
 	}
 
 	document.getElementById("demo").addEventListener("click", function () {
 		setStatus("Loading demo…");
 		fetch("examples/amphora-bird.json")
 			.then(function (r) { return r.json(); })
-			.then(showComposition)
+			.then(function (comp) {
+				showComposition(comp);
+				loadImageUrl("examples/reference.png", function (img) {
+					if (img) {
+						editor.setOverlayImage(img);
+						setStatus(statusEl.textContent + " · reference overlay on");
+					}
+				});
+			})
 			.catch(function (err) {
 				setStatus(err.message || "Could not load demo.");
 			});
+	});
+
+	document.getElementById("loadRef").addEventListener("click", function () {
+		loadImageUrl("examples/reference.png", function (img) {
+			if (!img) {
+				setStatus("Could not load examples/reference.png");
+				return;
+			}
+			editor.setOverlayImage(img);
+			setStatus("Reference overlay loaded — drag parts to match.");
+		});
+	});
+
+	document.getElementById("clearOverlay").addEventListener("click", function () {
+		editor.setOverlayImage(null);
+		document.getElementById("overlayFile").value = "";
+	});
+
+	document.getElementById("overlayFile").addEventListener("change", function () {
+		var file = this.files && this.files[0];
+		if (!file) return;
+		var url = URL.createObjectURL(file);
+		loadImageUrl(url, function (img) {
+			URL.revokeObjectURL(url);
+			if (img) editor.setOverlayImage(img);
+		});
+	});
+
+	overlayOpacity.addEventListener("input", function () {
+		var v = Number(overlayOpacity.value);
+		overlayVal.textContent = v + "%";
+		editor.setOverlayOpacity(v / 100);
+	});
+	editor.setOverlayOpacity(Number(overlayOpacity.value) / 100);
+
+	function bindInspector(input, key, cast) {
+		input.addEventListener("change", function () {
+			if (updatingInspector) return;
+			var patch = {};
+			patch[key] = cast(input.value);
+			editor.updateSelected(patch);
+		});
+	}
+	bindInspector(selRot, "rotation", function (v) { return Number(v) || 0; });
+	bindInspector(selScale, "scale", function (v) { return Math.max(0.15, Number(v) || 1); });
+	bindInspector(selZ, "z", function (v) { return Number(v) || 0; });
+	bindInspector(selEmoji, "emoji", function (v) { return v; });
+
+	document.getElementById("dup").addEventListener("click", function () {
+		editor.duplicateSelected();
+	});
+	document.getElementById("zUp").addEventListener("click", function () {
+		editor.nudgeZ(1);
+	});
+	document.getElementById("zDown").addEventListener("click", function () {
+		editor.nudgeZ(-1);
 	});
 
 	document.getElementById("applyJson").addEventListener("click", function () {
@@ -253,7 +438,7 @@
 			return;
 		}
 		if (!key) {
-			setStatus("Add a Gemini API key (open the section above), or load the demo.");
+			setStatus("Add a Gemini API key, or load the demo and edit by hand.");
 			return;
 		}
 
@@ -274,7 +459,7 @@
 
 	saveBtn.addEventListener("click", function () {
 		if (!current) return;
-		compositionToPNGBlob(canvas, function (blob) {
+		compositionToPNGBlob(canvas, current, function (blob) {
 			if (!blob) {
 				setStatus("Could not export PNG.");
 				return;
@@ -291,7 +476,6 @@
 		setStoredApiKey(apiKeyEl.value.trim());
 	});
 
-	// Boot with the demo so the page is alive without a key.
 	document.getElementById("demo").click();
 })();
 </script>

@@ -12,8 +12,8 @@ Unlike [emoji-mosaic](https://github.com/fb0005/emoji-mosaic) (which stamps emoj
 ## How it works
 
 1. A vision-capable LLM reads the name (+ optional image) and returns a JSON composition
-2. The canvas renderer places each emoji with `x`, `y`, `scale`, `rotation`, `z`
-3. Export as a transparent PNG
+2. The **spatial editor** places parts by eye: drag, rotate handle, scroll-to-scale, over a semi-transparent reference overlay
+3. Export as a transparent PNG (overlay/gizmos excluded)
 
 ## LLM note
 

@@ -103,3 +103,116 @@ function groundedComposition(result, frame, allowUnlisted) {
 		width, height, placement: "ink-v1", background: "transparent", elements
 	};
 }
+
+function elementInkBox(el, width, height) {
+	const long = el.scale * 0.1 * Math.min(width, height);
+	const { u, v, dx, dy } = rotatedInkBounds(el.emoji, (el.rotation || 0) * Math.PI / 180, el.flipX === true);
+	const cx = el.x * width + dx * long, cy = el.y * height + dy * long;
+	return {
+		xmin: cx - u * long / 2, xmax: cx + u * long / 2,
+		ymin: cy - v * long / 2, ymax: cy + v * long / 2,
+		cx, cy, area: Math.max(1, u * long) * Math.max(1, v * long)
+	};
+}
+
+function boxesTouch(a, b, gap) {
+	return a.xmin <= b.xmax + gap && a.xmax + gap >= b.xmin && a.ymin <= b.ymax + gap && a.ymax + gap >= b.ymin;
+}
+
+function clusterComponents(boxes, gap) {
+	const parent = Array.from({ length: boxes.length }, (_, i) => i);
+	const find = i => parent[i] === i ? i : (parent[i] = find(parent[i]));
+	for (let i = 0; i < boxes.length; i++) {
+		for (let j = i + 1; j < boxes.length; j++) {
+			if (!boxesTouch(boxes[i], boxes[j], gap)) continue;
+			const a = find(i), b = find(j);
+			if (a !== b) parent[a] = b;
+		}
+	}
+	const groups = new Map();
+	for (let i = 0; i < boxes.length; i++) {
+		const root = find(i);
+		if (!groups.has(root)) groups.set(root, []);
+		groups.get(root).push(i);
+	}
+	return [...groups.values()];
+}
+
+function clusterBounds(boxes, idxs) {
+	return idxs.reduce((acc, i) => ({
+		xmin: Math.min(acc.xmin, boxes[i].xmin), xmax: Math.max(acc.xmax, boxes[i].xmax),
+		ymin: Math.min(acc.ymin, boxes[i].ymin), ymax: Math.max(acc.ymax, boxes[i].ymax)
+	}), { xmin: Infinity, xmax: -Infinity, ymin: Infinity, ymax: -Infinity });
+}
+
+// Drop tiny floating accents, pull remaining islands into one silhouette, then center+fit.
+function cohereInventedLayout(composition) {
+	let elements = (composition.elements || []).map(el => ({ ...el }));
+	if (elements.length < 2) return { ...composition, elements };
+	const { width, height } = composition;
+	const gap = 0.02 * Math.min(width, height);
+	let boxes = elements.map(el => elementInkBox(el, width, height));
+	let groups = clusterComponents(boxes, gap);
+	let main = groups[0], mainArea = -1;
+	for (const idxs of groups) {
+		const area = idxs.reduce((s, i) => s + boxes[i].area, 0);
+		if (area > mainArea) { mainArea = area; main = idxs; }
+	}
+	const keep = new Set(main);
+	for (const idxs of groups) {
+		if (idxs === main) continue;
+		const area = idxs.reduce((s, i) => s + boxes[i].area, 0);
+		// Discard tiny detached accents (sparkles, stars) before stitching anatomy.
+		if (idxs.length <= 2 && area < 0.08 * mainArea) continue;
+		for (const i of idxs) keep.add(i);
+	}
+	elements = elements.filter((_, i) => keep.has(i));
+	if (elements.length < 1) return { ...composition, elements: composition.elements.map(el => ({ ...el })) };
+	boxes = elements.map(el => elementInkBox(el, width, height));
+	groups = clusterComponents(boxes, gap);
+	main = groups[0]; mainArea = -1;
+	for (const idxs of groups) {
+		const area = idxs.reduce((s, i) => s + boxes[i].area, 0);
+		if (area > mainArea) { mainArea = area; main = idxs; }
+	}
+
+	if (groups.length > 1) {
+		const mainBox = clusterBounds(boxes, main);
+		const mainCx = (mainBox.xmin + mainBox.xmax) / 2, mainCy = (mainBox.ymin + mainBox.ymax) / 2;
+		for (const idxs of groups) {
+			if (idxs === main) continue;
+			const cluster = clusterBounds(boxes, idxs);
+			const cx = (cluster.xmin + cluster.xmax) / 2, cy = (cluster.ymin + cluster.ymax) / 2;
+			let dx = mainCx - cx, dy = mainCy - cy;
+			const dist = Math.hypot(dx, dy) || 1;
+			dx /= dist; dy /= dist;
+			const step = Math.max(2, 0.01 * Math.min(width, height));
+			let moved = 0, maxMove = dist + Math.max(width, height);
+			while (moved < maxMove) {
+				const shifted = {
+					xmin: cluster.xmin + dx * moved, xmax: cluster.xmax + dx * moved,
+					ymin: cluster.ymin + dy * moved, ymax: cluster.ymax + dy * moved
+				};
+				if (boxesTouch(shifted, mainBox, gap * 0.5)) break;
+				moved += step;
+			}
+			const tx = dx * moved / width, ty = dy * moved / height;
+			for (const i of idxs) { elements[i].x += tx; elements[i].y += ty; }
+		}
+		boxes = elements.map(el => elementInkBox(el, width, height));
+	}
+
+	const union = boxes.reduce((acc, b) => ({
+		xmin: Math.min(acc.xmin, b.xmin), xmax: Math.max(acc.xmax, b.xmax),
+		ymin: Math.min(acc.ymin, b.ymin), ymax: Math.max(acc.ymax, b.ymax)
+	}), { xmin: Infinity, xmax: -Infinity, ymin: Infinity, ymax: -Infinity });
+	const uw = Math.max(1, union.xmax - union.xmin), uh = Math.max(1, union.ymax - union.ymin);
+	const scale = Math.min(1.35, Math.max(0.85, 0.72 * Math.min(width, height) / Math.max(uw, uh)));
+	const ucx = (union.xmin + union.xmax) / 2, ucy = (union.ymin + union.ymax) / 2;
+	for (const el of elements) {
+		el.x = 0.5 + (el.x * width - ucx) * scale / width;
+		el.y = 0.5 + (el.y * height - ucy) * scale / height;
+		el.scale *= scale;
+	}
+	return { ...composition, elements };
+}

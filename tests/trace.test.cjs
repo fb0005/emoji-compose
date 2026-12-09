@@ -80,7 +80,10 @@ for (const mode of ["trace", "guided", "name only"]) test(`${mode} uses grounded
 		assert.equal(body.generationConfig.responseSchema.properties.elements.items.properties.box_2d.minItems, 4);
 		const parts = body.contents[0].parts;
 		assert.match(parts.at(-1).text, /\[ymin,xmin,ymax,xmax\]/);
-		if (mode !== "name only") {
+		if (mode === "name only") {
+			assert.match(parts.at(-1).text, /OVERLAP|continuous silhouette/i);
+			assert.equal(body.generationConfig.temperature, 0.35);
+		} else {
 			assert.match(parts.at(-1).text, /1600 × 800/);
 			assert.equal(parts[0].inlineData.mimeType, "image/png");
 		}
@@ -92,6 +95,32 @@ for (const mode of ["trace", "guided", "name only"]) test(`${mode} uses grounded
 	assert.equal(comp.placement, "ink-v1");
 	assert.equal(revoked.length, mode === "name only" ? 0 : 1);
 	assert.equal(calls.filter(c => c.opts.method === "POST").length, 1);
+});
+
+test("cohereInventedLayout pulls floating clusters into one silhouette and drops tiny accents", () => {
+	const ctx = context({ inkAspect: () => 1 });
+	const body = (x, y, scale = 3) => ({ emoji: "☁️", name: "cloud", x, y, scale, rotation: 0, z: 0, flipX: false });
+	const before = {
+		width: 1000, height: 1000, placement: "ink-v1",
+		elements: [
+			body(0.5, 0.5, 4), body(0.55, 0.48, 3.5),
+			body(0.15, 0.2, 2), // floating head
+			{ ...body(0.9, 0.1, 0.6), emoji: "✨", name: "sparkles" } // tiny accent
+		]
+	};
+	const after = ctx.cohereInventedLayout(before);
+	assert.ok(after.elements.length >= 3);
+	assert.ok(!after.elements.some(el => el.emoji === "✨"));
+	const boxes = after.elements.map(el => ctx.elementInkBox(el, 1000, 1000));
+	const gap = 20;
+	const touches = (a, b) => a.xmin <= b.xmax + gap && a.xmax + gap >= b.xmin &&
+		a.ymin <= b.ymax + gap && a.ymax + gap >= b.ymin;
+	const n = boxes.length, parent = Array.from({ length: n }, (_, i) => i);
+	const find = i => parent[i] === i ? i : (parent[i] = find(parent[i]));
+	for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (touches(boxes[i], boxes[j])) {
+		const a = find(i), b = find(j); if (a !== b) parent[a] = b;
+	}
+	assert.equal(new Set(boxes.map((_, i) => find(i))).size, 1);
 });
 
 test("surface auth, quota, truncated, blocked, invalid JSON and empty detections without generation retries", async () => {

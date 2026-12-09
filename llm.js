@@ -37,7 +37,17 @@ function placementPrompt(trace, animalName, image) {
 		: "Build " + animalName + " out of catalog emojis cast by shape and color, not a single whole-animal stamp. " +
 		  (image ? "Ground each proposed glyph to the attached pose. Match its silhouette, orientation, proportions, " +
 		    "asymmetry and negative space; do not impose an arbitrary count or a generic fan."
-		    : "Layer roughly 30–60 parts into a readable silhouette on a square frame.");
+		    : [
+			"Invent a clear SIDE or three-quarter VIEW of one animal filling the center of a square frame.",
+			"Use roughly 25–55 parts. Body/torso is the largest mass; head, limbs and tail are smaller and ATTACHED.",
+			"Every part must OVERLAP its parent: head overlaps torso, each leg overlaps the hip/belly, paws overlap legs, " +
+				"ears/eyes/nose sit ON the head. No floating islands, no detached limbs, no gaps between head and body.",
+			"Form ONE continuous silhouette a stranger can recognize at a glance. Prefer dense overlapping masses over sparse props.",
+			"Scale hierarchy: torso ~25–40% of the frame; head ~12–20%; limbs thinner; facial features tiny.",
+			"Center the whole animal. Leave modest margin (~8–15% of the frame) on every side.",
+			"No decorative sparkles, stars, hearts-as-props, scenery or floating accents unless they are real anatomy of " + animalName + ".",
+			"Assign role for each part (torso, head, snout, eye, ear, leg, paw, tail, …)."
+		].join(" "));
 	return [
 		task,
 		image ? "Decoded source: " + image.width + " × " + image.height + " px (width × height), full uncropped frame."
@@ -149,9 +159,12 @@ async function generateComposition(apiKey, trace, animalName, source, signal) {
 	const image = source ? await prepareReference(source, signal) : null;
 	const parts = image ? [image.part] : [];
 	parts.push({ text: placementPrompt(trace, animalName, image) });
-	const result = await geminiJson(apiKey, parts, trace ? 0.1 : image ? 0.4 : 0.9, signal);
-	const composition = groundedComposition(result, image ? image.frame : compositionFrame(1024, 1024), trace);
-	return trace ? alignTraceToPixels(composition, image.bitmap, () => !signal?.aborted) : composition;
+	const result = await geminiJson(apiKey, parts, trace ? 0.1 : image ? 0.4 : 0.35, signal);
+	let composition = groundedComposition(result, image ? image.frame : compositionFrame(1024, 1024), trace);
+	if (trace) return alignTraceToPixels(composition, image.bitmap, () => !signal?.aborted);
+	// Name-only (and guided) layouts often leave floating islands; stitch them into one silhouette.
+	if (!image) composition = cohereInventedLayout(composition);
+	return composition;
 }
 
 function callGemini(apiKey, animalName, imageFile, signal) {

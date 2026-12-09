@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f7f4ef">
+<title>Emoji Compose</title>
+<style>
+	:root {
+		--bg: #f7f4ef;
+		--ink: #1c1916;
+		--muted: #6b645c;
+		--line: #ddd4c8;
+		--card: #fffdf9;
+		--accent: #2a6f5e;
+	}
+	* { box-sizing: border-box; }
+	html, body {
+		margin: 0;
+		padding: 0;
+		font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+		color: var(--ink);
+		background:
+			radial-gradient(ellipse at top, #fffaf3 0%, transparent 55%),
+			var(--bg);
+		-webkit-text-size-adjust: 100%;
+	}
+	.wrap {
+		max-width: 980px;
+		margin: 0 auto;
+		padding: 1.25rem 1rem calc(1.5rem + env(safe-area-inset-bottom));
+	}
+	header h1 {
+		margin: 0;
+		font-size: clamp(1.8rem, 6vw, 2.6rem);
+		letter-spacing: -0.02em;
+		font-weight: 700;
+	}
+	header p {
+		margin: 0.35rem 0 1.25rem;
+		color: var(--muted);
+		font-size: 1rem;
+		max-width: 40rem;
+	}
+	.panel {
+		display: grid;
+		gap: 0.85rem;
+		padding: 1rem;
+		background: var(--card);
+		border: 1px solid var(--line);
+		border-radius: 12px;
+	}
+	label {
+		display: grid;
+		gap: 0.35rem;
+		font-size: 0.92rem;
+	}
+	label span {
+		color: var(--muted);
+		font-size: 0.85rem;
+	}
+	input[type="text"],
+	input[type="password"],
+	textarea {
+		width: 100%;
+		padding: 0.7rem 0.8rem;
+		border: 1px solid var(--line);
+		border-radius: 8px;
+		font: inherit;
+		font-size: 1rem;
+		background: #fff;
+		color: var(--ink);
+	}
+	input[type="file"] {
+		width: 100%;
+		padding: 0.65rem 0;
+		font-size: 0.95rem;
+	}
+	.row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.6rem;
+		align-items: center;
+	}
+	button, .btn {
+		appearance: none;
+		border: 0;
+		border-radius: 999px;
+		padding: 0.7rem 1.1rem;
+		min-height: 44px;
+		background: var(--accent);
+		color: #fff;
+		font: inherit;
+		font-size: 1rem;
+		cursor: pointer;
+	}
+	button.secondary, .btn.secondary {
+		background: transparent;
+		color: var(--ink);
+		border: 1px solid var(--line);
+	}
+	button:disabled {
+		opacity: 0.55;
+		cursor: default;
+	}
+	#status {
+		min-height: 1.4em;
+		margin: 0.9rem 0 0.4rem;
+		color: var(--muted);
+		font-size: 0.95rem;
+	}
+	#preview {
+		margin-top: 0.75rem;
+		height: min(70vh, 70dvh);
+		min-height: 260px;
+		border: 1px dashed var(--line);
+		border-radius: 12px;
+		overflow: hidden;
+		background:
+			linear-gradient(45deg, #ebe4da 25%, transparent 25%),
+			linear-gradient(-45deg, #ebe4da 25%, transparent 25%),
+			linear-gradient(45deg, transparent 75%, #ebe4da 75%),
+			linear-gradient(-45deg, transparent 75%, #ebe4da 75%);
+		background-size: 22px 22px;
+		background-position: 0 0, 0 11px, 11px -11px, -11px 0;
+		background-color: #fff;
+	}
+	#preview canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	details {
+		border-top: 1px solid var(--line);
+		padding-top: 0.75rem;
+	}
+	details summary {
+		cursor: pointer;
+		color: var(--muted);
+	}
+	#jsonOut {
+		width: 100%;
+		min-height: 140px;
+		font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+		font-size: 0.8rem;
+	}
+	@media (max-width: 600px) {
+		#preview { height: min(55vh, 55dvh); }
+	}
+</style>
+<body>
+<div class="wrap">
+	<header>
+		<h1>Emoji Compose</h1>
+		<p>Build animals from emojis by shape and color — name a species, optionally drop a reference image, and let the model cast the parts.</p>
+	</header>
+
+	<section class="panel">
+		<label>
+			Animal
+			<input id="animal" type="text" placeholder="e.g. barn owl, red fox, capybara" value="barn owl">
+		</label>
+		<label>
+			Reference image <span>optional — plain / transparent background works best</span>
+			<input id="image" type="file" accept="image/*">
+		</label>
+		<div class="row">
+			<button id="generate" type="button">Compose</button>
+			<button id="demo" class="secondary" type="button">Load demo</button>
+			<button id="save" class="secondary" type="button" disabled>Save PNG</button>
+		</div>
+		<details>
+			<summary>Gemini API key</summary>
+			<label style="margin-top: 0.75rem;">
+				Key
+				<span>Stored only in this browser’s localStorage. Get one free at Google AI Studio.</span>
+				<input id="apiKey" type="password" placeholder="AIza…" autocomplete="off">
+			</label>
+		</details>
+	</section>
+
+	<p id="status">Ready.</p>
+	<div id="preview"><canvas id="stage" width="1024" height="1024"></canvas></div>
+
+	<details style="margin-top: 1rem;">
+		<summary>Composition JSON</summary>
+		<textarea id="jsonOut" spellcheck="false"></textarea>
+		<div class="row" style="margin-top: 0.5rem;">
+			<button id="applyJson" class="secondary" type="button">Apply JSON</button>
+		</div>
+	</details>
+</div>
+
+<script src="catalog.js"></script>
+<script src="renderer.js"></script>
+<script src="llm.js"></script>
+<script>
+(function () {
+	var animalEl = document.getElementById("animal"),
+			imageEl = document.getElementById("image"),
+			apiKeyEl = document.getElementById("apiKey"),
+			statusEl = document.getElementById("status"),
+			jsonOut = document.getElementById("jsonOut"),
+			canvas = document.getElementById("stage"),
+			saveBtn = document.getElementById("save"),
+			current = null;
+
+	apiKeyEl.value = getStoredApiKey();
+
+	function setStatus(text) {
+		statusEl.textContent = text;
+	}
+
+	function showComposition(composition) {
+		current = composition;
+		renderComposition(canvas, composition);
+		jsonOut.value = JSON.stringify(composition, null, 2);
+		saveBtn.disabled = false;
+		setStatus(
+			(composition.subject || "Composition") +
+			" · " +
+			((composition.elements && composition.elements.length) || 0) +
+			" parts" +
+			(composition.notes ? " — " + composition.notes : "")
+		);
+	}
+
+	document.getElementById("demo").addEventListener("click", function () {
+		setStatus("Loading demo…");
+		fetch("examples/amphora-bird.json")
+			.then(function (r) { return r.json(); })
+			.then(showComposition)
+			.catch(function (err) {
+				setStatus(err.message || "Could not load demo.");
+			});
+	});
+
+	document.getElementById("applyJson").addEventListener("click", function () {
+		try {
+			showComposition(JSON.parse(jsonOut.value));
+		} catch (err) {
+			setStatus("Invalid JSON: " + err.message);
+		}
+	});
+
+	document.getElementById("generate").addEventListener("click", async function () {
+		var name = (animalEl.value || "").trim(),
+				key = (apiKeyEl.value || "").trim(),
+				file = imageEl.files && imageEl.files[0];
+
+		if (!name) {
+			setStatus("Name an animal first.");
+			return;
+		}
+		if (!key) {
+			setStatus("Add a Gemini API key (open the section above), or load the demo.");
+			return;
+		}
+
+		setStoredApiKey(key);
+		saveBtn.disabled = true;
+		setStatus("Asking Gemini to cast the parts…");
+
+		try {
+			var composition = await callGemini(key, name, file || null);
+			if (!composition.background) composition.background = "transparent";
+			if (!composition.width) composition.width = 1024;
+			if (!composition.height) composition.height = 1024;
+			showComposition(composition);
+		} catch (err) {
+			setStatus(err.message || "Generation failed.");
+		}
+	});
+
+	saveBtn.addEventListener("click", function () {
+		if (!current) return;
+		compositionToPNGBlob(canvas, function (blob) {
+			if (!blob) {
+				setStatus("Could not export PNG.");
+				return;
+			}
+			var a = document.createElement("a");
+			a.href = URL.createObjectURL(blob);
+			a.download = (current.subject || "emoji-compose").replace(/\s+/g, "-") + ".png";
+			a.click();
+			URL.revokeObjectURL(a.href);
+		});
+	});
+
+	apiKeyEl.addEventListener("change", function () {
+		setStoredApiKey(apiKeyEl.value.trim());
+	});
+
+	// Boot with the demo so the page is alive without a key.
+	document.getElementById("demo").click();
+})();
+</script>
+</body>
+</html>
